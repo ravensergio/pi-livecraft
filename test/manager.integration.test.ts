@@ -737,6 +737,7 @@ const expectedExtensions = ${
     JSON.stringify([
       join(process.cwd(), 'pi-extensions/ask-user-question.ts'),
       join(process.cwd(), 'pi-extensions/quotas.ts'),
+      join(process.cwd(), 'pi-extensions/tree.ts'),
     ])
   }
 const extensionPaths = process.argv.flatMap((argument, index) =>
