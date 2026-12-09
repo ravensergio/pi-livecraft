@@ -20,6 +20,7 @@ import {
   type SessionActionTarget,
 } from './sidebar-sessions.ts'
 import { copyText } from '../../lib/clipboard.ts'
+import { openExplorer } from '../../api.ts'
 import { SessionDeleteDialog } from './SessionDeleteDialog.tsx'
 import { SessionMoveDialog } from './SessionMoveDialog.tsx'
 import { SessionRenameDialog } from './SessionRenameDialog.tsx'
@@ -350,6 +351,12 @@ export function WorkspaceSidebar({
     } catch (cause) {
       onError(cause)
     }
+  }
+  function openWorkingFolder(): void {
+    const cwd = contextMenu?.target.cwd
+    dismissContextMenu()
+    if (!cwd) return
+    void openExplorer(cwd).catch(onError)
   }
 
   async function closeTarget(): Promise<void> {
@@ -691,6 +698,9 @@ export function WorkspaceSidebar({
               Copy session path
             </button>
           )}
+          <button onClick={openWorkingFolder} role='menuitem' type='button'>
+            Open working folder
+          </button>
           {/* Temporary live sessions can be upgraded so their file survives close. */}
           {contextMenu.target.sessionId && contextMenu.target.temporary && (
             <button
