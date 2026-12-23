@@ -145,13 +145,13 @@ export function conversationMessageEntries(
       historyIndex,
     }
   })
-  // Only the most recent live message is the in-flight one. Older streamed
-  // messages that fell out of the match tail window (or failed to match) would
-  // otherwise render as duplicates stuck at the bottom of the conversation.
-  const lastLive = liveMessages.at(-1)
-  const liveTail = lastLive && !matchedLiveIds.has(lastLive.id)
-    ? [{ key: lastLive.id, message: lastLive.message, source: 'live' as const }]
-    : []
+  // Render every live message the snapshot has not absorbed yet: the snapshot
+  // is fetched once per turn (at settle), so during a turn all of the turn's
+  // streamed messages are unmatched and must stay visible as they age.
+  // Matched live ids are dropped above, so settled content never duplicates.
+  const liveTail = liveMessages
+    .filter((live) => !matchedLiveIds.has(live.id))
+    .map((live) => ({ key: live.id, message: live.message, source: 'live' as const }))
   return [
     ...historyEntries,
     ...liveTail,

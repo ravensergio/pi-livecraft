@@ -49,14 +49,30 @@ test('reconciles completed messages without collapsing distinct live turns', () 
   ]
 
   assert.equal(sameAssistantMessage(completed, different), false)
-  // Only the most recent live message may render at the tail; older unmatched
-  // streamed messages are dropped (they would duplicate pinned blocks).
+  // Every live message the snapshot has not absorbed renders at the tail, in
+  // stream order; only matched ones are dropped (they came from history).
   assert.deepEqual(
     conversationMessageEntries([completed], live).map(({ key, source }) => ({ key, source })),
     [
       { key: 'completed-1', source: 'history' },
+      { key: 'different', source: 'live' },
       { key: 'completed-2', source: 'live' },
     ],
+  )
+})
+
+test('renders every streamed message of an in-progress turn with no history yet', () => {
+  const live = [1, 2, 3].map((n) => ({
+    id: `turn-${n}`,
+    message: {
+      role: 'assistant',
+      timestamp: n,
+      content: [{ type: 'text', text: `thinking step ${n}` }],
+    },
+  }))
+  assert.deepEqual(
+    conversationMessageEntries([], live).map(({ key, source }) => ({ key, source })),
+    live.map((entry) => ({ key: entry.id, source: 'live' })),
   )
 })
 
