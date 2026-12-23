@@ -113,11 +113,17 @@ manager.on('event', (event: ManagerEvent) => {
   quotas.receiveManagerEvent(event)
   if (event.event === 'session_exited' || event.event === 'session_reassigned')
     liveSessionEvents.delete(event.sessionId)
+  if (event.event === 'session_exited' || event.event === 'session_reassigned') {
+    snapshotCache.delete(event.sessionId)
+    sessionFilePaths.delete(event.sessionId)
+  }
   if (event.event === 'pi' && isObject(event.data)) {
     const sequence = ++piEventSequence
     const live = liveSessionEvents.get(event.sessionId) ?? new LiveSessionEvents()
     liveSessionEvents.set(event.sessionId, live)
     live.receive(event.data, sequence)
+    // Any pi event means the session changed: the cached snapshot is stale now.
+    snapshotCache.delete(event.sessionId)
     broadcast({ ...event, sequence })
     return
   }
@@ -127,6 +133,10 @@ manager.on('connected', () => {
   managerRuntime.connected()
   broadcast({ kind: 'event', event: 'manager_connected', sessionId: '' })
   void quotas.restoreFromIdleSession()
+  // A restarted manager owns brand-new session ids; drop every per-session cache.
+  snapshotCache.clear()
+  sessionFilePaths.clear()
+  snapshotListsCache.clear()
 })
 manager.on('disconnected', () => {
   managerRuntime.disconnected()
@@ -729,14 +739,96 @@ const snapshotListsCache = new Map<string, {
   promptTemplates: Awaited<ReturnType<typeof loadPromptTemplates>>
 }>()
 
+// Snapshot cache: the heavy build result per session, validated against the
+// session file's mtime+size. Live pi events bust it instantly (they are the
+// primary change signal); the file stamp is the backstop for any write we
+// did not see an event for. Bytes are capped LRU so a few dozen big sessions
+// cannot park hundreds of MB in the backend.
+interface CachedSnapshot {
+  stamp: { mtimeMs: number; size: number } | null
+  snapshot: SessionSnapshot
+  bytes: number
+}
+const SNAPSHOT_CACHE_BYTES = 96 * 1024 * 1024
+const snapshotCache = new Map<string, CachedSnapshot>()
+const sessionFilePaths = new Map<string, string>()
+
 function fetchSessionSnapshot(sessionId: string): Promise<SessionSnapshot> {
   const running = snapshotInFlight.get(sessionId)
   if (running) return running
-  const request = buildSessionSnapshot(sessionId).finally(() => {
+  const request = resolveSessionSnapshot(sessionId).finally(() => {
     if (snapshotInFlight.get(sessionId) === request) snapshotInFlight.delete(sessionId)
   })
   snapshotInFlight.set(sessionId, request)
   return request
+}
+
+async function resolveSessionSnapshot(sessionId: string): Promise<SessionSnapshot> {
+  const filePath = await sessionFilePath(sessionId)
+  const stampBefore = await fileStamp(filePath)
+  const cached = snapshotCache.get(sessionId)
+  if (
+    cached && stampBefore && cached.stamp
+    && cached.stamp.mtimeMs === stampBefore.mtimeMs && cached.stamp.size === stampBefore.size
+  ) {
+    snapshotCachePut(sessionId, cached) // LRU touch on a hit
+    return {
+      ...cached.snapshot,
+      liveEvents: liveSessionEvents.get(sessionId)?.snapshot() ?? [],
+    }
+  }
+  const snapshot = await buildSessionSnapshot(sessionId)
+  // The validation stamp is taken after the read returns, so an entry pi
+  // appended during the build busts the cache instead of freezing stale data.
+  snapshotCachePut(sessionId, {
+    stamp: await fileStamp(filePath),
+    snapshot,
+    bytes: JSON.stringify(snapshot).length,
+  })
+  return snapshot
+}
+
+/** The manager's session summaries own the file path; remembered per live session. */
+async function sessionFilePath(sessionId: string): Promise<string | null> {
+  if (sessionFilePaths.has(sessionId)) return sessionFilePaths.get(sessionId) ?? null
+  try {
+    const listed = await manager.request({ action: 'list' })
+    if (Array.isArray(listed)) {
+      for (const summary of listed) {
+        if (
+          isObject(summary) && typeof summary.id === 'string'
+          && typeof summary.sessionPath === 'string'
+        )
+          sessionFilePaths.set(summary.id, summary.sessionPath)
+      }
+    }
+  } catch {
+    // Manager busy or restarting: no stamp this round, the next snapshot retries.
+  }
+  return sessionFilePaths.get(sessionId) ?? null
+}
+
+async function fileStamp(path: string | null): Promise<{ mtimeMs: number; size: number } | null> {
+  if (!path) return null
+  try {
+    const info = await stat(path)
+    return { mtimeMs: info.mtimeMs, size: info.size }
+  } catch {
+    return null
+  }
+}
+
+function snapshotCachePut(sessionId: string, entry: CachedSnapshot): void {
+  snapshotCache.delete(sessionId)
+  snapshotCache.set(sessionId, entry)
+  let total = 0
+  for (const value of snapshotCache.values()) total += value.bytes
+  for (const oldest of [...snapshotCache.keys()]) {
+    if (total <= SNAPSHOT_CACHE_BYTES) break
+    total -= snapshotCache.get(oldest)?.bytes ?? 0
+    snapshotCache.delete(oldest)
+    sessionFilePaths.delete(oldest)
+  }
 }
 
 async function buildSessionSnapshot(sessionId: string): Promise<SessionSnapshot> {
