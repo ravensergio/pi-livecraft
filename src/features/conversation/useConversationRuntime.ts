@@ -63,7 +63,6 @@ export function useConversationRuntime(
   const appliedPiEventSequenceRef = useRef(0)
   const toolStartedAtRef = useRef(new Map<string, number>())
   const requestStartedAtRef = useRef<number | undefined>(undefined)
-  const queueUpdateVersionRef = useRef(0)
   const liveMessagesRef = useRef<LiveMessage[]>([])
   const liveMessageIndexRef = useRef(-1)
   const pendingLiveMessagesRef = useRef<LiveMessage[] | undefined>(undefined)
@@ -189,12 +188,9 @@ export function useConversationRuntime(
         const steering = event.steering.filter((message): message is string =>
           typeof message === 'string'
         )
-        const version = ++queueUpdateVersionRef.current
+        // The event carries the queue itself; re-downloading the whole session
+        // for it cost a full snapshot mid-turn for data the page already had.
         setPendingSteering((current) => steering.length > current.length ? steering : current)
-        void refreshSnapshot(sessionId).finally(() => {
-          if (version === queueUpdateVersionRef.current && sessionId === selectedIdRef.current)
-            setPendingSteering(steering)
-        })
       }
       if (event.type === 'agent_start') requestStartedAtRef.current = performance.now()
       const streamedToolCall = toolCallInUpdate(event)
@@ -249,7 +245,6 @@ export function useConversationRuntime(
         setToolExecutions((current) =>
           current.map((execution) => execution.id === id ? { ...execution, result } : execution)
         )
-        void refreshSnapshot(sessionId)
       }
       setActivity((current) => {
         const next = activityForPiEvent(current, event)
@@ -290,6 +285,11 @@ export function useConversationRuntime(
       if (event.type === 'message_end' || event.type === 'agent_settled') {
         flushLiveUpdates()
         setToolExecutions(interruptToolCallGeneration)
+      }
+      // Exactly one full snapshot per turn, at settle. Mid-turn refreshes re-read
+      // and re-serialized the whole session (12 s and 29 MB at work) to render
+      // content the live event stream had already delivered.
+      if (event.type === 'agent_settled') {
         void refreshSnapshot(sessionId).then((nextSnapshot) => {
           if (!nextSnapshot || settledRequestDuration === undefined) return
           const requestTimestamp = lastUserTimestamp(nextSnapshot.messages)
@@ -310,7 +310,6 @@ export function useConversationRuntime(
     setSnapshot(emptySnapshot)
     setSnapshotSessionId('')
     setPendingSteering([])
-    queueUpdateVersionRef.current += 1
     setActivity(null)
     setToolExecutions([])
     setObservedToolDurations(new Map())
