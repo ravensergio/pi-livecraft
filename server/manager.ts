@@ -211,10 +211,16 @@ async function refreshSessionActivity(): Promise<boolean> {
     summary.status !== 'exited' && !switching
   )
   const activity = await Promise.all(managedSessions.map(async (session) => {
-    const running = piHasActiveWork(await requestPi(session, { type: 'get_state' }, 5_000))
-    if (running) markSessionRunning(session)
-    else markSessionIdle(session)
-    return running || session.pendingUi.size > 0
+    try {
+      const running = piHasActiveWork(await requestPi(session, { type: 'get_state' }, 5_000))
+      if (running) markSessionRunning(session)
+      else markSessionIdle(session)
+      return running || session.pendingUi.size > 0
+    } catch {
+      // One busy Pi (RPC queued behind a big get_entries burst) must not fail
+      // the whole list; report the last known status for that session.
+      return session.summary.status === 'running' || session.pendingUi.size > 0
+    }
   }))
   return activity.some(Boolean)
 }

@@ -122,8 +122,10 @@ manager.on('event', (event: ManagerEvent) => {
     const live = liveSessionEvents.get(event.sessionId) ?? new LiveSessionEvents()
     liveSessionEvents.set(event.sessionId, live)
     live.receive(event.data, sequence)
-    // Any pi event means the session changed: the cached snapshot is stale now.
-    snapshotCache.delete(event.sessionId)
+    // Extension status-bar traffic (setStatus from tokenSpeed etc.) arrives as
+    // pi events on idle sessions but changes neither the session file nor the
+    // snapshot; busting on it made the cache miss on every poll.
+    if (event.data.type !== 'extension_ui_request') snapshotCache.delete(event.sessionId)
     broadcast({ ...event, sequence })
     return
   }
