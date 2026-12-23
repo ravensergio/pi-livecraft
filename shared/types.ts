@@ -132,6 +132,7 @@ export interface ManagerRequest {
     | 'close'
     | 'delete'
     | 'move'
+    | 'duplicate'
     | 'upgrade'
     | 'rename'
     | 'command'

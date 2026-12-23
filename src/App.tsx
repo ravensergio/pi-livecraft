@@ -439,6 +439,7 @@ function App() {
     deleteManagedSession,
     completedSessionIds,
     creatingSession,
+    duplicateManagedSession,
     directoryPickerOpen,
     isRefreshingSessions,
     markSessionCompleted,
@@ -1206,6 +1207,15 @@ function App() {
     }
   }, [deleteManagedSession, messageOf, showToast])
 
+  const handleDuplicateSession = useCallback(async (target: SessionActionTarget): Promise<void> => {
+    try {
+      await duplicateManagedSession(target)
+      showToast('notice', `Session “${target.name}” duplicated.`)
+    } catch (cause) {
+      showToast('error', messageOf(cause))
+    }
+  }, [duplicateManagedSession, messageOf, showToast])
+
   async function handleMoveSession(target: SessionActionTarget, targetCwd: string): Promise<void> {
     try {
       await moveManagedSession(target, targetCwd)
@@ -1569,6 +1579,7 @@ function App() {
         onNotice={(message) => showToast('notice', message)}
         onOpenSettings={() => setSettingsOpen(true)}
         onDeleteSession={handleDeleteSession}
+        onDuplicateSession={handleDuplicateSession}
         onMoveSession={handleMoveSession}
         onRenameSession={renameManagedSession}
         onTogglePinnedSession={togglePinnedSession}

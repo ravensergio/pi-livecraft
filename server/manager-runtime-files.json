@@ -2,6 +2,7 @@
   "version": 1,
   "files": [
     "server/manager.ts",
+    "server/fork-name.ts",
     "server/jsonl.ts",
     "server/pi-process.ts",
     "server/pi-launcher.ts",

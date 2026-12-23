@@ -70,6 +70,7 @@ interface WorkspaceSidebarProps {
   onSelectSession: (sessionId: string) => void
   onOpenSettings: () => void
   onDeleteSession: (target: SessionActionTarget) => Promise<void>
+  onDuplicateSession: (target: SessionActionTarget) => Promise<void>
   onMoveSession: (target: SessionActionTarget, targetCwd: string) => Promise<void>
   onRenameSession: (target: SessionActionTarget, name: string) => Promise<void>
   onUpgradeSession: (target: SessionActionTarget) => Promise<void>
@@ -102,6 +103,7 @@ export function WorkspaceSidebar({
   onSelectSession,
   onOpenSettings,
   onDeleteSession,
+  onDuplicateSession,
   onMoveSession,
   onRenameSession,
   onUpgradeSession,
@@ -701,6 +703,18 @@ export function WorkspaceSidebar({
           <button onClick={openWorkingFolder} role='menuitem' type='button'>
             Open working folder
           </button>
+          {contextMenu.target.sessionPath && (
+            <button
+              onClick={() => {
+                void onDuplicateSession(contextMenu.target).catch(onError)
+                dismissContextMenu()
+              }}
+              role='menuitem'
+              type='button'
+            >
+              Duplicate session
+            </button>
+          )}
           {/* Temporary live sessions can be upgraded so their file survives close. */}
           {contextMenu.target.sessionId && contextMenu.target.temporary && (
             <button

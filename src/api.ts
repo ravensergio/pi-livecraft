@@ -263,6 +263,21 @@ export async function moveSession(
   return payload as { sessionPath: string }
 }
 
+/** Copies a stored session file; the copy is named "<name> - Forked". */
+export async function duplicateSession(
+  cwd: string,
+  sessionPath: string,
+): Promise<{ sessionPath: string }> {
+  const response = await fetch('/api/sessions/duplicate', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ cwd, sessionPath }),
+  })
+  const payload = await response.json().catch(() => ({})) as { error?: string }
+  if (!response.ok) throw new Error(payload.error ?? 'Unable to duplicate the session')
+  return payload as { sessionPath: string }
+}
+
 export async function getSnapshot(sessionId: string): Promise<SessionSnapshot> {
   return request<SessionSnapshot>(`/api/sessions/${encodeURIComponent(sessionId)}/snapshot`)
 }

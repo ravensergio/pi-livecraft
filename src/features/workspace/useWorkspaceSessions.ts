@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   closeSession as requestCloseSession,
   deleteStoredSession,
+  duplicateSession,
   listDirectories,
   listRecentSessions,
   listSessions,
@@ -384,6 +385,16 @@ export function useWorkspaceSessions(
     await refreshSessions()
   }, [refreshSessions])
 
+  /** Copies a stored session file; the copy appears as "<name> - Forked". */
+  const duplicateManagedSession = useCallback(
+    async (target: SessionActionTarget): Promise<void> => {
+      if (!target.sessionPath) throw new Error('This session has no stored file to duplicate.')
+      await duplicateSession(target.cwd, target.sessionPath)
+      await refreshSessions()
+    },
+    [refreshSessions],
+  )
+
   // Move rewrites the session file into the target workspace's directory, so
   // the pin follows the new path instead of pointing at a deleted file.
   const moveManagedSession = useCallback(async (target: SessionActionTarget, targetCwd: string) => {
@@ -452,6 +463,7 @@ export function useWorkspaceSessions(
     addPendingRequest,
     closeManagedSession,
     deleteManagedSession,
+    duplicateManagedSession,
     completedSessionIds,
     creatingSession,
     directoryPickerOpen,

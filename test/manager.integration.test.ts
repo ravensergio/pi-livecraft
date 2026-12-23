@@ -1023,6 +1023,81 @@ function isManagerEvent(value: unknown): value is ManagerEvent {
   return isObject(value) && value.kind === 'event' && typeof value.event === 'string'
     && typeof value.sessionId === 'string'
 }
+test('duplicates a stored session as "<name> - Forked"', { timeout: 10_000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pi-manager-'))
+  const port = 45_000 + (process.pid % 10_000)
+  await writeFakePi(directory)
+  const now = new Date().toISOString()
+  const source = join(directory, 'original.jsonl')
+  await writeFile(
+    source,
+    [
+      JSON.stringify({
+        type: 'session',
+        version: 3,
+        id: 'original',
+        timestamp: now,
+        cwd: process.cwd(),
+      }),
+      JSON.stringify({
+        type: 'session_info',
+        id: 'n1',
+        parentId: null,
+        timestamp: now,
+        name: 'Fork me',
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'm1',
+        parentId: 'n1',
+        timestamp: now,
+        message: { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+      }),
+      '',
+    ]
+      .join('\n'),
+    'utf-8',
+  )
+  const manager = spawn(process.execPath, ['server/manager.ts'], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PATH: fakePiBin(directory),
+      PI_LIVECRAFT_MANAGER_PORT: String(port),
+      PI_CODING_AGENT_SESSION_DIR: directory,
+    },
+    stdio: 'ignore',
+  })
+  const client = await connectManager(port)
+  try {
+    const result = await client.request('duplicate', { sessionPath: source })
+    assert.equal(result.ok, true)
+    const copyPath = isObject(result.data) ? result.data.sessionPath : undefined
+    assert.equal(typeof copyPath, 'string')
+
+    // The copy carries a fresh session id and the appended rename entry.
+    const copyLines = (await readFile(String(copyPath), 'utf-8')).split('\n')
+    assert.notEqual(JSON.parse(copyLines[0]).id, 'original')
+    const renamed = JSON.parse(copyLines.filter((line) => line.trim()).at(-1) ?? '')
+    assert.equal(renamed.type, 'session_info')
+    assert.equal(renamed.name, 'Fork me - Forked')
+
+    // The copy opens like any session, while the original stays untouched.
+    const opened = await client.request('open', {
+      cwd: process.cwd(),
+      name: 'Fork me - Forked',
+      sessionPath: String(copyPath),
+    })
+    assert.equal(opened.ok, true)
+    const originalLines = (await readFile(source, 'utf-8')).split('\n')
+    assert.equal(JSON.parse(originalLines[0]).id, 'original')
+  } finally {
+    client.close()
+    await stopProcess(manager)
+    await rm(directory, { force: true, recursive: true })
+  }
+})
+
 async function stopProcess(child: ReturnType<typeof spawn>): Promise<void> {
   if (child.exitCode !== null || !child.pid) return
   if (process.platform === 'win32') {

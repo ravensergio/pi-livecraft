@@ -9,8 +9,9 @@ import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
 import { createServer, type Socket } from 'node:net'
 import { JsonLineDecoder, encodeJsonLine } from './jsonl.ts'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { PiProcess, terminateAllPiProcesses } from './pi-process.ts'
+import { nextForkName } from './fork-name.ts'
 import {
   generateProjectMap,
   improvementDirectionInstruction,
@@ -183,6 +184,7 @@ async function handleRequest(socket: Socket, value: unknown): Promise<void> {
     else if (value.action === 'rename') data = await renameSession(value)
     else if (value.action === 'delete') data = await deleteStoredSession(value)
     else if (value.action === 'move') data = await moveStoredSession(value)
+    else if (value.action === 'duplicate') data = await duplicateSession(value)
     else if (value.action === 'upgrade') data = await upgradeSession(value)
     else if (value.action === 'improve_prompt') data = await improvePrompt(value)
     else if (value.action === 'run_prompt') data = await runPrompt(value)
@@ -413,6 +415,46 @@ async function moveStoredSession(value: ManagerRequest): Promise<{ sessionPath: 
     throw new Error('The moved session could not be read back')
   }
   await unlink(source)
+  return { sessionPath }
+}
+
+/** Duplicates a stored session file: a snapshot copy with a fresh session id and
+ *  filename, renamed "<name> - Forked" (re-duplication numbers it: - Forked2, - Forked3)
+ *  by appending the same session_info entry a rename writes. Works while the source is
+ *  running: the copy is never opened by it. */
+async function duplicateSession(request: ManagerRequest): Promise<{ sessionPath: string }> {
+  if (typeof request.sessionPath !== 'string') throw new Error('sessionPath is required')
+  const source = resolve(request.sessionPath)
+  if (!source.startsWith(piSessionDirectory))
+    throw new Error('Session path is outside the Pi session directory')
+  const session = await loadPiSession(source)
+  const lines = (await readFile(source, 'utf-8')).split('\n')
+  if (!lines[0]?.trim()) throw new Error('Session file has no header entry')
+  const header = JSON.parse(lines[0]) as Record<string, unknown>
+  header.id = randomUUID()
+  lines[0] = JSON.stringify(header)
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const sessionPath = join(dirname(source), `${stamp}_${String(header.id)}.jsonl`)
+  await writeFile(sessionPath, lines.join('\n'), 'utf-8')
+  const forkedName = nextForkName(session.name)
+  await appendFile(
+    sessionPath,
+    `${
+      JSON.stringify({
+        type: 'session_info',
+        id: randomUUID(),
+        parentId: await lastEntryId(sessionPath),
+        timestamp: new Date().toISOString(),
+        name: forkedName,
+      })
+    }\n`,
+    'utf8',
+  )
+  const duplicate = await loadPiSession(sessionPath)
+  if (!duplicate) {
+    await unlink(sessionPath).catch(() => undefined)
+    throw new Error('The duplicated session could not be read back')
+  }
   return { sessionPath }
 }
 
@@ -772,6 +814,7 @@ function isManagerRequest(value: unknown): value is ManagerRequest {
   if (!isObject(value) || typeof value.id !== 'string') return false
   return value.action === 'list' || value.action === 'create' || value.action === 'open'
     || value.action === 'close' || value.action === 'delete' || value.action === 'move'
+    || value.action === 'duplicate'
     || value.action === 'rename'
     || value.action === 'upgrade'
     || value.action === 'command'
