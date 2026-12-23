@@ -625,38 +625,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   const snapshotMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/snapshot$/)
   if (method === 'GET' && snapshotMatch) {
     const sessionId = decodeURIComponent(snapshotMatch[1])
-    const [state, entries, models, commands, stats, forkMessages] = await Promise.all([
-      piCommand(sessionId, { type: 'get_state' }),
-      piCommand(sessionId, { type: 'get_entries' }),
-      piCommand(sessionId, { type: 'get_available_models' }),
-      piCommand(sessionId, { type: 'get_commands' }),
-      piCommand(sessionId, { type: 'get_session_stats' }),
-      piCommand(sessionId, { type: 'get_fork_messages' }),
-    ])
-    // pi's RPC get_commands ignores enableSkillCommands (TUI-only setting) —
-    // hide per-skill commands here; /skills extension + hand-typed /skill:name still work
-    const commandList = arrayData(commands, 'commands').filter(
-      (command) => !(typeof command?.name === 'string' && command.name.startsWith('skill:')),
-    )
-    const forkEntryIds = new Set(
-      arrayData(forkMessages, 'messages').flatMap((message) =>
-        typeof message.entryId === 'string' ? [message.entryId] : []
-      ),
-    )
-    const snapshot: SessionSnapshot = {
-      state: objectData(state),
-      messages: activeSessionMessages(
-        arrayData(entries, 'entries'),
-        objectData(entries)?.leafId,
-        forkEntryIds,
-      ),
-      models: arrayData(models, 'models'),
-      commands: commandList,
-      promptTemplates: await loadPromptTemplates(commandList),
-      stats: objectData(stats),
-      liveEvents: liveSessionEvents.get(sessionId)?.snapshot() ?? [],
-    }
-    sendJson(response, 200, snapshot)
+    sendJson(response, 200, await fetchSessionSnapshot(sessionId))
     return
   }
 
@@ -742,6 +711,88 @@ function objectData(response: JsonObject): JsonObject | null {
 function arrayData(response: JsonObject, key: string): JsonObject[] {
   if (!isObject(response.data) || !Array.isArray(response.data[key])) return []
   return response.data[key].filter(isObject)
+}
+
+// ── Snapshot load shedding ──
+// One snapshot used to mean six RPCs into the pi process, three of which
+// re-serialize the whole session file; concurrent requests (reconnect re-syncs,
+// several clients) stacked that cost additively, so a 29 MB session took 10 s
+// per request and starved the streaming loop. Concurrent fetches now share one
+// in-flight burst, and the near-static lists (models, commands, prompt
+// templates) are reused for 30 s instead of re-queried on every snapshot.
+const LISTS_TTL_MS = 30_000
+const snapshotInFlight = new Map<string, Promise<SessionSnapshot>>()
+const snapshotListsCache = new Map<string, {
+  at: number
+  models: JsonObject[]
+  commands: JsonObject[]
+  promptTemplates: Awaited<ReturnType<typeof loadPromptTemplates>>
+}>()
+
+function fetchSessionSnapshot(sessionId: string): Promise<SessionSnapshot> {
+  const running = snapshotInFlight.get(sessionId)
+  if (running) return running
+  const request = buildSessionSnapshot(sessionId).finally(() => {
+    if (snapshotInFlight.get(sessionId) === request) snapshotInFlight.delete(sessionId)
+  })
+  snapshotInFlight.set(sessionId, request)
+  return request
+}
+
+async function buildSessionSnapshot(sessionId: string): Promise<SessionSnapshot> {
+  const cached = snapshotListsCache.get(sessionId)
+  const [state, entries, stats, forkMessages, lists] = await Promise.all([
+    piCommand(sessionId, { type: 'get_state' }),
+    piCommand(sessionId, { type: 'get_entries' }),
+    piCommand(sessionId, { type: 'get_session_stats' }),
+    piCommand(sessionId, { type: 'get_fork_messages' }),
+    cached && Date.now() - cached.at < LISTS_TTL_MS
+      ? Promise.resolve(cached)
+      : refreshSessionLists(sessionId),
+  ])
+  const forkEntryIds = new Set(
+    arrayData(forkMessages, 'messages').flatMap((message) =>
+      typeof message.entryId === 'string' ? [message.entryId] : []
+    ),
+  )
+  return {
+    state: objectData(state),
+    messages: activeSessionMessages(
+      arrayData(entries, 'entries'),
+      objectData(entries)?.leafId,
+      forkEntryIds,
+    ),
+    models: lists.models,
+    commands: lists.commands,
+    promptTemplates: lists.promptTemplates,
+    stats: objectData(stats),
+    liveEvents: liveSessionEvents.get(sessionId)?.snapshot() ?? [],
+  }
+}
+
+async function refreshSessionLists(sessionId: string): Promise<{
+  at: number
+  models: JsonObject[]
+  commands: JsonObject[]
+  promptTemplates: Awaited<ReturnType<typeof loadPromptTemplates>>
+}> {
+  const [models, commands] = await Promise.all([
+    piCommand(sessionId, { type: 'get_available_models' }),
+    piCommand(sessionId, { type: 'get_commands' }),
+  ])
+  // pi's RPC get_commands ignores enableSkillCommands (TUI-only setting) —
+  // hide per-skill commands here; /skills extension + hand-typed /skill:name still work
+  const commandList = arrayData(commands, 'commands').filter(
+    (command) => !(typeof command?.name === 'string' && command.name.startsWith('skill:')),
+  )
+  const lists = {
+    at: Date.now(),
+    models: arrayData(models, 'models'),
+    commands: commandList,
+    promptTemplates: await loadPromptTemplates(commandList),
+  }
+  snapshotListsCache.set(sessionId, lists)
+  return lists
 }
 
 /** Canonicalizes a client-provided path and rejects missing paths or non-directories. */
