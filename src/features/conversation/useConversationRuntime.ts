@@ -9,6 +9,7 @@ import type { JsonObject, SessionSnapshot } from '../../../shared/types.ts'
 import { activityForPiEvent, type Activity } from './activity.ts'
 import { advanceEventSequence } from './event-sequence.ts'
 import type { LiveMessage } from './message-reconciliation.ts'
+import { pendingSteersAfterSnapshot } from './steer-sync.ts'
 import {
   applyToolCallUpdate,
   applyToolExecutionUpdate,
@@ -148,6 +149,11 @@ export function useConversationRuntime(
           snapshotSessionIdRef.current = sessionId
           setSnapshot(nextSnapshot)
           setSnapshotSessionId(sessionId)
+          // A steer chip clears the moment its message lands in history, so it
+          // never ghosts at the bottom between consumption and settle.
+          setPendingSteering((current) =>
+            pendingSteersAfterSnapshot(current, nextSnapshot?.messages ?? [])
+          )
           if (liveIdsBeforeFetch.size > 0) {
             const kept = liveMessagesRef.current.filter((live) => !liveIdsBeforeFetch.has(live.id))
             if (kept.length !== liveMessagesRef.current.length) {
@@ -196,15 +202,8 @@ export function useConversationRuntime(
       const nextSequence = advanceEventSequence(appliedPiEventSequenceRef.current, sequence)
       if (nextSequence === null) return
       appliedPiEventSequenceRef.current = nextSequence
-      if (event.type === 'queue_update' && Array.isArray(event.steering)) {
-        const steering = event.steering.filter((message): message is string =>
-          typeof message === 'string'
-        )
-        // The event list is authoritative and ordered: set it directly. A
-        // length guard here used to keep the optimistic chip alive, but it also
-        // kept the bottom chip stuck forever after pi consumed the steer.
-        setPendingSteering(steering)
-      }
+      // queue_update events no longer drive the steer chips: a chip follows
+      // whether the message has landed in the conversation (see snapshot apply).
       if (event.type === 'agent_start') requestStartedAtRef.current = performance.now()
       const streamedToolCall = toolCallInUpdate(event)
       if (streamedToolCall) {
