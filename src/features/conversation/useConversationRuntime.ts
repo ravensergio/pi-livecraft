@@ -200,9 +200,10 @@ export function useConversationRuntime(
         const steering = event.steering.filter((message): message is string =>
           typeof message === 'string'
         )
-        // The event carries the queue itself; re-downloading the whole session
-        // for it cost a full snapshot mid-turn for data the page already had.
-        setPendingSteering((current) => steering.length > current.length ? steering : current)
+        // The event list is authoritative and ordered: set it directly. A
+        // length guard here used to keep the optimistic chip alive, but it also
+        // kept the bottom chip stuck forever after pi consumed the steer.
+        setPendingSteering(steering)
       }
       if (event.type === 'agent_start') requestStartedAtRef.current = performance.now()
       const streamedToolCall = toolCallInUpdate(event)
