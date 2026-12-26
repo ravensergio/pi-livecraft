@@ -38,6 +38,7 @@ import {
 } from './workspace-file.ts'
 import { activeSessionMessages, LiveSessionEvents } from './session-snapshot.ts'
 import { loadPromptTemplates, savePromptTemplate } from './prompt-templates.ts'
+import { dropSessionTail, readSessionTail } from './session-tail.ts'
 import { externalWorkspacePath, openPath } from './system-integration.ts'
 import { expandHomePath } from './home-path.ts'
 import type {
@@ -115,6 +116,7 @@ manager.on('event', (event: ManagerEvent) => {
     liveSessionEvents.delete(event.sessionId)
   if (event.event === 'session_exited' || event.event === 'session_reassigned') {
     snapshotCache.delete(event.sessionId)
+    dropSessionTail(sessionFilePaths.get(event.sessionId) ?? null)
     sessionFilePaths.delete(event.sessionId)
   }
   if (event.event === 'pi' && isObject(event.data)) {
@@ -137,6 +139,7 @@ manager.on('connected', () => {
   void quotas.restoreFromIdleSession()
   // A restarted manager owns brand-new session ids; drop every per-session cache.
   snapshotCache.clear()
+  for (const path of sessionFilePaths.values()) dropSessionTail(path)
   sessionFilePaths.clear()
   snapshotListsCache.clear()
 })
@@ -835,27 +838,46 @@ function snapshotCachePut(sessionId: string, entry: CachedSnapshot): void {
 
 async function buildSessionSnapshot(sessionId: string): Promise<SessionSnapshot> {
   const cached = snapshotListsCache.get(sessionId)
-  const [state, entries, stats, forkMessages, lists] = await Promise.all([
+  const filePath = await sessionFilePath(sessionId)
+  const [state, stats, lists, tail] = await Promise.all([
     piCommand(sessionId, { type: 'get_state' }),
-    piCommand(sessionId, { type: 'get_entries' }),
     piCommand(sessionId, { type: 'get_session_stats' }),
-    piCommand(sessionId, { type: 'get_fork_messages' }),
     cached && Date.now() - cached.at < LISTS_TTL_MS
       ? Promise.resolve(cached)
       : refreshSessionLists(sessionId),
+    filePath === null ? Promise.resolve(null) : readSessionTail(filePath),
   ])
-  const forkEntryIds = new Set(
-    arrayData(forkMessages, 'messages').flatMap((message) =>
-      typeof message.entryId === 'string' ? [message.entryId] : []
-    ),
-  )
+  // The conversation itself comes from the append-only session file: entries
+  // parsed incrementally, active branch from its last entry (pi's own resume
+  // rule), fork roots are its user messages. The heavy get_entries RPC burst
+  // remains only as the fallback when no file path is known yet.
+  let entries: JsonObject[]
+  let leafId: unknown
+  let forkEntryIds: Set<string>
+  if (tail) {
+    entries = tail.entries
+    leafId = tail.leafId
+    forkEntryIds = new Set(
+      entries
+        .filter((e) => e.type === 'message' && isObject(e.message) && e.message.role === 'user')
+        .map((e) => String(e.id)),
+    )
+  } else {
+    const [entriesResponse, forkMessages] = await Promise.all([
+      piCommand(sessionId, { type: 'get_entries' }),
+      piCommand(sessionId, { type: 'get_fork_messages' }),
+    ])
+    entries = arrayData(entriesResponse, 'entries')
+    leafId = objectData(entriesResponse)?.leafId
+    forkEntryIds = new Set(
+      arrayData(forkMessages, 'messages').flatMap((message) =>
+        typeof message.entryId === 'string' ? [message.entryId] : []
+      ),
+    )
+  }
   return {
     state: objectData(state),
-    messages: activeSessionMessages(
-      arrayData(entries, 'entries'),
-      objectData(entries)?.leafId,
-      forkEntryIds,
-    ),
+    messages: activeSessionMessages(entries, leafId, forkEntryIds),
     models: lists.models,
     commands: lists.commands,
     promptTemplates: lists.promptTemplates,
