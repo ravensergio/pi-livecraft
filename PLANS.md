@@ -2,6 +2,11 @@
 
 Unfinished work and parked ideas only. Finished features live in the code and in `src/features/*/README.md`; the git log holds the rest.
 
+## File-tail snapshots — OPEN FOR TESTING (2026-12-26)
+
+`d78f27e` moved the live-session snapshot from pi's full `get_entries` RPC to an incremental read of the append-only session file (`server/session-tail.ts`): per session we keep a byte offset, parse only newly appended lines, and take the active branch from the file's last entry (pi's own resume rule). The three frontend experiments before it (settle-only rendering, live-tail reconciliation, steer-chip lifecycle) were reverted; the UI is byte-identical to the proven behavior. Verified identical output vs RPC on a 7.2 MB session (1542/1542 messages, images, fork roots). Status: home and work boxes run it under daily use for a few days before it is called done — watch for stale messages mid-turn, missing images, steer ghosts, branch/fork oddities; `git revert d78f27e` is the one-step escape.
+
+
 ## Chat file paths — download built, inline images open
 
 Current rule (`src/features/conversation/markdown-file-paths.ts`, commit `2948c64`): a path becomes a download link when it is a whole code span, the only content of a code block, wrapped in quote marks, or an absolute path that a space does not cut short. A path with spaces inside a sentence stays plain text — deliberate, not a bug.
