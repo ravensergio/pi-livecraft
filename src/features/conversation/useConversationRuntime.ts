@@ -136,9 +136,6 @@ export function useConversationRuntime(
         delayNextRefresh = true
         request.needsRefresh = false
         const version = ++snapshotRefreshVersionRef.current
-        // Everything streamed before the snapshot lands is canonical once the
-        // snapshot arrives — whatever failed to match is stale, not in-flight.
-        const liveIdsBeforeFetch = new Set(liveMessagesRef.current.map((live) => live.id))
         try {
           nextSnapshot = await getSnapshot(sessionId)
           if (request.cancelled) return nextSnapshot
@@ -148,15 +145,6 @@ export function useConversationRuntime(
           snapshotSessionIdRef.current = sessionId
           setSnapshot(nextSnapshot)
           setSnapshotSessionId(sessionId)
-          if (liveIdsBeforeFetch.size > 0) {
-            const kept = liveMessagesRef.current.filter((live) => !liveIdsBeforeFetch.has(live.id))
-            if (kept.length !== liveMessagesRef.current.length) {
-              liveMessagesRef.current = kept
-              pendingLiveMessagesRef.current = undefined
-              liveMessageIndexRef.current = kept.length - 1
-              setLiveMessages(kept)
-            }
-          }
           const latestLiveSequence = nextSnapshot.liveEvents.at(-1)?.sequence ?? 0
           if (latestLiveSequence > appliedPiEventSequenceRef.current) {
             clearLiveMessages()
